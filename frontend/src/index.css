@@ -706,6 +706,10 @@ select.input option {
     font-weight: 500;
     transition: all 0.2s ease;
     margin-bottom: 0.25rem;
+    width: 100%;
+    text-align: left;
+    background: none;
+    border: none;
 }
 
 .status-item:hover {
