@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { useNavigate } from 'react-router'
 import { useAuth } from '../context/AuthContext'
 
@@ -7,24 +7,43 @@ import AuthLayout from '../components/AuthLayout'
 
 // Convert Django REST Framework validation errors into readable text.
 function formatDRFErrors(errorData) {
-    if (typeof errorData === 'string') {
+    if (typeof errorData === 'string' && errorData.trim()) {
         return errorData
     }
 
     const messages = []
 
-    for (const [field, errors] of Object.entries(errorData || {})) {
-        const label = field.charAt(0).toUpperCase() + field.slice(1)
+    function collect(value, label = '') {
+        if (Array.isArray(value)) {
+            value.forEach(message => collect(message, label))
+            return
+        }
 
-        if (Array.isArray(errors)) {
-            errors.forEach(message => {
-                messages.push(`${label}: ${message}`)
+        if (typeof value === 'string' || typeof value === 'number') {
+            const message = String(value).trim()
+            if (message) {
+                messages.push(label ? `${label}: ${message}` : message)
+            }
+            return
+        }
+
+        if (value && typeof value === 'object') {
+            Object.entries(value).forEach(([field, nestedValue]) => {
+                const fieldLabel = field
+                    .replace(/_/g, ' ')
+                    .replace(/\b\w/g, character => character.toUpperCase())
+                const nextLabel = field === 'non_field_errors'
+                    ? label
+                    : label
+                        ? `${label} / ${fieldLabel}`
+                        : fieldLabel
+
+                collect(nestedValue, nextLabel)
             })
-        } else if (typeof errors === 'string') {
-            messages.push(errors)
         }
     }
 
+    collect(errorData)
     return messages.join(' ') || 'Registration failed. Please try again.'
 }
 
@@ -58,38 +77,42 @@ function RegisterPage() {
 
         try {
             // 1. Create the account.
-            await api.post('/register/', {
-                username: username.trim(),
-                email: email.trim(),
-                password,
-            })
-
-            // 2. Automatically log in the newly registered user.
-            let tokenResponse
-
             try {
-                tokenResponse = await api.post('/token/', {
+                await api.post('/register/', {
                     username: username.trim(),
+                    email: email.trim(),
                     password,
                 })
-            } catch {
-                // Account exists, but automatic login failed.
-                navigate('/login', { replace: true })
+            } catch (registrationError) {
+                console.error('Registration error:', registrationError)
+
+                setError(
+                    registrationError.response
+                        ? formatDRFErrors(registrationError.response.data)
+                        : 'Unable to connect. Please check your connection and try again.'
+                )
                 return
             }
 
-            login(tokenResponse.data)
+            // 2. Automatically log in the newly registered user.
+            try {
+                const tokenResponse = await api.post('/token/', {
+                    username: username.trim(),
+                    password,
+                })
 
-            navigate('/dashboard', { replace: true })
-
-        } catch (error) {
-            console.error('Registration error:', error)
-
-            setError(
-                formatDRFErrors(
-                    error.response?.data || {}
-                )
-            )
+                login(tokenResponse.data)
+                navigate('/dashboard', { replace: true })
+            } catch (loginError) {
+                // The account was created; only automatic sign-in failed.
+                console.error('Automatic login after registration failed:', loginError)
+                navigate('/login', {
+                    replace: true,
+                    state: {
+                        notice: 'Your account has been created. Please sign in.',
+                    },
+                })
+            }
         } finally {
             setIsSubmitting(false)
         }
@@ -109,6 +132,7 @@ function RegisterPage() {
                     <input
                         type="text"
                         id="reg-username"
+                        name="username"
                         className="input"
                         placeholder="Choose a username"
                         autoComplete="username"
@@ -126,6 +150,7 @@ function RegisterPage() {
                     <input
                         type="email"
                         id="reg-email"
+                        name="email"
                         className="input"
                         placeholder="you@example.com"
                         autoComplete="email"
@@ -140,9 +165,11 @@ function RegisterPage() {
                     <input
                         type="password"
                         id="reg-password"
+                        name="password"
                         className="input"
                         placeholder="Create a password"
                         autoComplete="new-password"
+                        minLength={8}
                         value={password}
                         onChange={(event) => setPassword(event.target.value)}
                         required
@@ -155,9 +182,11 @@ function RegisterPage() {
                     <input
                         type="password"
                         id="reg-confirm"
+                        name="confirm-password"
                         className="input"
                         placeholder="Repeat your password"
                         autoComplete="new-password"
+                        minLength={8}
                         value={confirmPassword}
                         onChange={(event) => setConfirmPassword(event.target.value)}
                         required
@@ -174,6 +203,7 @@ function RegisterPage() {
                 </button>
 
                 <div
+                    id="register-error"
                     className="error-message"
                     role="alert"
                     style={{ display: error ? 'block' : 'none' }}

@@ -14,7 +14,7 @@ function AuthLayout({
                     <div className="auth-logo__mark">
                         <img
                             src="/images/aletheia-logo.png"
-                            alt="Aletheia"
+                            alt=""
                             className="auth-logo__img"
                         />
                     </div>

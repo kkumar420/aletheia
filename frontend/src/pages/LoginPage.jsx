@@ -1,24 +1,83 @@
-import { useEffect, useState } from 'react'
-import { useNavigate } from 'react-router'
+import { useState } from 'react'
+import { useLocation, useNavigate } from 'react-router'
 import { useAuth } from '../context/AuthContext'
 
 import api from '../api/client'
 import AuthLayout from '../components/AuthLayout'
 
+function formatApiErrors(errorData, fallback) {
+    if (typeof errorData === 'string' && errorData.trim()) {
+        return errorData
+    }
+
+    const priorityKeys = ['detail', 'non_field_errors', 'error', 'message']
+    const messages = []
+
+    function collect(value, label = '') {
+        if (Array.isArray(value)) {
+            value.forEach(item => collect(item, label))
+            return
+        }
+
+        if (typeof value === 'string' || typeof value === 'number') {
+            const message = String(value).trim()
+            if (message) {
+                messages.push(label ? `${label}: ${message}` : message)
+            }
+            return
+        }
+
+        if (value && typeof value === 'object') {
+            Object.entries(value).forEach(([key, nestedValue]) => {
+                const fieldLabel = key
+                    .replace(/_/g, ' ')
+                    .replace(/\b\w/g, character => character.toUpperCase())
+                const nextLabel = key === 'non_field_errors'
+                    ? label
+                    : label
+                        ? `${label} / ${fieldLabel}`
+                        : fieldLabel
+
+                collect(nestedValue, nextLabel)
+            })
+        }
+    }
+
+    if (errorData && typeof errorData === 'object' && !Array.isArray(errorData)) {
+        for (const key of priorityKeys) {
+            if (errorData[key] !== undefined) {
+                collect(errorData[key])
+                if (messages.length) return messages.join(' ')
+            }
+        }
+
+        const remainingErrors = Object.fromEntries(
+            Object.entries(errorData).filter(([key]) => !priorityKeys.includes(key))
+        )
+        collect(remainingErrors)
+    } else {
+        collect(errorData)
+    }
+
+    return messages.join(' ') || fallback
+}
 
 function LoginPage() {
     const { login } = useAuth()
     const navigate = useNavigate()
+    const location = useLocation()
 
     const [username, setUsername] = useState('')
     const [password, setPassword] = useState('')
     const [error, setError] = useState('')
+    const [notice, setNotice] = useState(location.state?.notice || '')
     const [isSubmitting, setIsSubmitting] = useState(false)
 
     async function handleSubmit(event) {
         event.preventDefault()
 
         setError('')
+        setNotice('')
         setIsSubmitting(true)
 
         try {
@@ -32,11 +91,14 @@ function LoginPage() {
 
             // Navigate to the React dashboard.
             navigate('/dashboard', { replace: true })
-
-        } catch (error) {
+        } catch (submitError) {
             setError(
-                error.response?.data?.detail ||
-                'Login failed. Please check your credentials.'
+                submitError.response
+                    ? formatApiErrors(
+                        submitError.response.data,
+                        'Login failed. Please check your credentials.'
+                    )
+                    : 'Unable to connect. Please check your connection and try again.'
             )
         } finally {
             setIsSubmitting(false)
@@ -50,6 +112,12 @@ function LoginPage() {
             footerLinkText="Create one"
             footerLinkTo="/register"
         >
+            {notice && (
+                <p className="text-secondary text-sm" role="status">
+                    {notice}
+                </p>
+            )}
+
             <form onSubmit={handleSubmit}>
                 <div className="form-group">
                     <label htmlFor="username">Username</label>
@@ -57,6 +125,7 @@ function LoginPage() {
                     <input
                         type="text"
                         id="username"
+                        name="username"
                         className="input"
                         placeholder="Enter username"
                         autoComplete="username"
@@ -72,6 +141,7 @@ function LoginPage() {
                     <input
                         type="password"
                         id="password"
+                        name="password"
                         className="input"
                         placeholder="Enter password"
                         autoComplete="current-password"
@@ -91,6 +161,7 @@ function LoginPage() {
                 </button>
 
                 <div
+                    id="login-error"
                     className="error-message"
                     role="alert"
                     style={{ display: error ? 'block' : 'none' }}
