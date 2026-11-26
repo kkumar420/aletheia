@@ -1,0 +1,73 @@
+name: Aletheia CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  backend-tests:
+    name: Backend checks and tests
+    runs-on: ubuntu-latest
+    env:
+      SECRET_KEY: ci-only-secret-key-not-used-outside-github-actions
+      DEBUG: "True"
+      ALLOWED_HOSTS: localhost,127.0.0.1,testserver
+      CLOUDINARY_CLOUD_NAME: ci-test
+      CLOUDINARY_API_KEY: ci-test
+      CLOUDINARY_API_SECRET: ci-test
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          enable-cache: true
+          cache-dependency-glob: |
+            requirements.txt
+            requirements-dev.txt
+
+      - name: Set up Python 3.12 environment
+        run: |
+          uv python install 3.12
+          uv venv --python 3.12
+
+      - name: Install backend and test dependencies
+        run: uv pip install --python .venv/bin/python -r requirements-dev.txt
+
+      - name: Prepare static files directory
+        run: mkdir -p staticfiles
+
+      - name: Run Django system checks
+        run: .venv/bin/python manage.py check
+
+      - name: Run pytest with coverage
+        run: .venv/bin/python -m pytest --cov=books --cov-report=term-missing
+
+  frontend-build:
+    name: Frontend production build
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install frontend dependencies
+        run: npm ci
+        working-directory: frontend
+
+      - name: Build React application
+        run: npm run build
+        working-directory: frontend
