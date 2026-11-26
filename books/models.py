@@ -1,24 +1,23 @@
-from django.db import models
-from django.contrib.auth.models import User
 import uuid
+
+from django.contrib.auth.models import User
+from django.core.validators import MaxValueValidator, MinValueValidator
+from django.db import models
+from django.db.models import F, Q
 
 
 class Author(models.Model):
-    """
-    Universal model representing a book's author.
-    Kept separate from the Book model to allow multiple books 
-    to reference the same author without data duplication.
-    """
+    """A reusable author record that can be linked to multiple books."""
+
     name = models.CharField(max_length=255)
 
     def __str__(self):
-        return self.name    
+        return self.name
 
 
 class Publisher(models.Model):
-    """
-    Universal model representing a publishing house.
-    """
+    """A reusable publishing-house record."""
+
     name = models.CharField(max_length=255)
 
     def __str__(self):
@@ -26,52 +25,45 @@ class Publisher(models.Model):
 
 
 class Tag(models.Model):
-    """
-    User-specific categorization tags (e.g., 'philosophy', 'favorites').
-    """
+    """A tag owned by an individual user."""
+
     name = models.CharField(max_length=100)
-    
-    # Links the tag to a specific user. 
-    # 'related_name="tags"' allows us to query user.tags.all()
     user = models.ForeignKey(
         User,
         on_delete=models.CASCADE,
-        related_name="tags"
+        related_name="tags",
     )
 
     class Meta:
-        # Ensures a user cannot create multiple tags with the exact same name
-        unique_together = ('user', 'name')
+        constraints = [
+            models.UniqueConstraint(
+                fields=["user", "name"],
+                name="unique_user_tag",
+            ),
+        ]
 
     def __str__(self):
         return self.name
 
 
 class Book(models.Model):
-    """
-    Universal Book model holding global metadata.
-    This data is shared across all users who have this book in their library.
-    """
-    title = models.CharField(max_length=255)
-    
-    # A book can have multiple authors, and an author can write multiple books.
-    authors = models.ManyToManyField(Author)
+    """Global book metadata shared by users who add the same book."""
 
-    # If a publisher is deleted from the database, the book remains, 
-    # but this field is set to NULL (on_delete=models.SET_NULL).
+    title = models.CharField(max_length=255)
+    authors = models.ManyToManyField(Author)
     publisher = models.ForeignKey(
         Publisher,
         on_delete=models.SET_NULL,
         null=True,
-        blank=True
+        blank=True,
     )
 
-    # Metadata fetched from OpenLibrary
+    # Metadata fetched from OpenLibrary.
     description = models.TextField(blank=True)
     language = models.CharField(max_length=50, blank=True)
     isbn = models.CharField(max_length=20, blank=True)
-    
-    # Cover images are downloaded and stored locally
+
+    # Stored using the configured Django storage backend.
     cover_image = models.ImageField(upload_to="covers/", blank=True)
 
     def __str__(self):
@@ -79,64 +71,83 @@ class Book(models.Model):
 
 
 class Userbook(models.Model):
-    """
-    The personal library model. 
-    This acts as a mapping table connecting a specific User to a specific Book,
-    holding data that is entirely subjective/personal to that user.
-    """
-    # Define available statuses for the dropdown UI
+    """A user's personal library entry for a globally shared book."""
+
     STATUS_CHOICES = [
         ("READ", "Read"),
         ("READING", "Reading"),
         ("WANT", "Want"),
-        ("DNF", "NotFinish")
+        ("DNF", "Did Not Finish"),
     ]
 
-    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    id = models.UUIDField(
+        primary_key=True,
+        default=uuid.uuid4,
+        editable=False,
+    )
 
-    # --- Relational Dependencies ---
     user = models.ForeignKey(User, on_delete=models.CASCADE)
     book = models.ForeignKey(Book, on_delete=models.CASCADE)
 
-    # --- Personal Reading Data ---
     status = models.CharField(
-        max_length=10, 
-        choices=STATUS_CHOICES, 
-        default="WANT"
+        max_length=10,
+        choices=STATUS_CHOICES,
+        default="WANT",
     )
     rating = models.DecimalField(
-        max_digits=2, 
-        decimal_places=1, 
-        null=True, 
-        blank=True
+        max_digits=2,
+        decimal_places=1,
+        null=True,
+        blank=True,
+        validators=[
+            MinValueValidator(0),
+            MaxValueValidator(5),
+        ],
     )
     notes = models.TextField(blank=True)
 
-    # --- Timeline Tracking ---
-    # auto_now_add automatically stamps the exact time the record is created
     added_at = models.DateTimeField(auto_now_add=True)
     start_date = models.DateField(null=True, blank=True)
     finish_date = models.DateField(null=True, blank=True)
 
-    # --- File Management & Organization ---
-    # Django will automatically save uploaded files to a /media/ebooks/ directory
     ebook_file = models.FileField(
         upload_to="ebooks/",
         null=True,
         blank=True,
     )
-    
-    # Users can attach their personal tags to this specific book mapping
     tags = models.ManyToManyField(Tag, blank=True)
 
-    # --- User Overrides (per-user customizations that don't affect the global Book) ---
+    # Per-user overrides; these do not modify the shared Book record.
     custom_title = models.CharField(max_length=255, blank=True)
     custom_author = models.CharField(max_length=255, blank=True)
-    custom_cover = models.ImageField(upload_to="covers/custom/", null=True, blank=True)
+    custom_cover = models.ImageField(
+        upload_to="covers/custom/",
+        null=True,
+        blank=True,
+    )
 
     class Meta:
-        # A user can only have a specific book in their library once
-        unique_together = ('user', 'book')
+        constraints = [
+            models.UniqueConstraint(
+                fields=["user", "book"],
+                name="unique_user_book",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    Q(rating__isnull=True)
+                    | (Q(rating__gte=0) & Q(rating__lte=5))
+                ),
+                name="userbook_rating_between_0_and_5",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    Q(start_date__isnull=True)
+                    | Q(finish_date__isnull=True)
+                    | Q(finish_date__gte=F("start_date"))
+                ),
+                name="userbook_finish_after_start",
+            ),
+        ]
 
     def __str__(self):
         return f"{self.user.username} - {self.book.title}"
